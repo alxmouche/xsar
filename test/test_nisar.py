@@ -129,3 +129,29 @@ def test_nisar_mask_across_antimeridian(product):
     assert mask.is_valid
     assert mask.area == pytest.approx(.1 * .03)
     assert mask.bounds == pytest.approx((179.95, 10.01, 180.05, 10.04))
+
+
+def test_multilooking_averages_intensity_and_excludes_invalid_samples(product):
+    with h5py.File(product, "r+") as f:
+        swath = f["science/LSAR/RSLC/swaths/frequencyA"]
+        # Opposite phases must retain power when multilooked.
+        dn = np.full((8, 10), 3 + 4j, dtype=np.complex64)
+        dn[1::2] *= -1
+        # The exception mask flags [1, 2]: this outlier must be excluded.
+        dn[1, 2] = 1000 + 1000j
+        swath["VV"][...] = dn
+    obj = xsar.NisarDataset(product, resolution="10m", chunks={"line": 3, "sample": 4},
+                            skip_variables=["land_mask"])
+    ds = obj.dataset.compute()
+    assert obj.resampled
+    assert ds.sizes["line"] == 4
+    np.testing.assert_allclose(ds.sigma0_raw.sel(pol="VV"), 25 / 4)
+    np.testing.assert_allclose(ds.digital_number.sel(pol="VV"), 5.)
+    np.testing.assert_allclose(ds.line.values, [.5, 2.5, 4.5, 6.5])
+    assert float(ds.lineSpacing) == 10.
+
+
+@pytest.mark.parametrize("resolution", ["0m", "-10m", "bad", 10])
+def test_bad_multilook_posting(product, resolution):
+    with pytest.raises(ValueError, match="resolution"):
+        xsar.NisarDataset(product, resolution=resolution)

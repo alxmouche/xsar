@@ -17,7 +17,14 @@ ds = xsar.open_dataset("/data/NISAR_L1_PR_RSLC_example.h5")
 tree = xsar.open_datatree("/data/NISAR_L1_PR_RSLC_example.h5")
 ```
 
-Only full resolution RSLC reads are supported. The reader selects one frequency
+RSLC reads support native complex samples (`resolution=None`) and coarser
+metre postings such as `resolution="100m"`. Coarser products average calibrated
+linear intensities over valid native samples; opposite complex phases never
+cancel. Look factors are rounded using scene-center along-track/ground-range
+spacings, so effective posting is approximate and the factors are recorded.
+Incomplete edge blocks are trimmed, `valid_mask` requires at least half the
+native pixels valid, and the resampled `digital_number` is RMS amplitude with
+no retained phase. Native complex samples remain available at full resolution. The reader selects one frequency
 at a time. HDF5 digital numbers, interpolated geolocation, LUTs and calibration
 outputs remain lazy. `valid_mask` indicates invalid samples; calibration output
 is not automatically masked. `sigma0` and `gamma0` subtract noise without clipping

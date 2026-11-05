@@ -19,6 +19,7 @@ and the same for gamma0 / negz with gamma0_lut.
 """
 
 import logging
+import re
 import warnings
 
 import dask
@@ -65,8 +66,9 @@ class NisarDataset(BaseDataset):
     dataset_id : str or NisarMeta
         Path to the NISAR RSLC HDF5 file (or ``NISAR_DS:<path>:<frequency>``),
         or a NisarMeta object.
-    resolution : None, optional
-        Only full resolution is supported (complex SLC).
+    resolution : None or str, optional
+        Native complex SLC, or a ground posting such as '100m'. Coarser
+        products average calibrated intensities, never complex amplitudes.
     luts : bool, optional
         Kept for API compatibility: LUT variables are always included.
     chunks : dict, optional
@@ -87,8 +89,11 @@ class NisarDataset(BaseDataset):
         dtypes=None,
         skip_variables=None,
     ):
-        if resolution is not None:
-            raise NotImplementedError("NISAR RSLC: only full resolution is supported")
+        requested_resolution = resolution
+        if resolution is not None and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?m", str(resolution)):
+            raise ValueError("NISAR resolution must be None or a positive metre posting, e.g. '100m'")
+        if resolution is not None and float(str(resolution)[:-1]) <= 0:
+            raise ValueError("NISAR resolution must be positive")
         if chunks is None:
             chunks = {"line": 4096, "sample": 4096}
         if dtypes is not None:
@@ -104,7 +109,7 @@ class NisarDataset(BaseDataset):
 
         # Load digital number
         self.resolution, DN_tmp = self.sar_meta.reader.load_digital_number(
-            resolution=resolution, chunks=chunks
+            resolution=None, chunks=chunks
         )
 
         geoloc = self.sar_meta.geoloc.copy()
@@ -162,17 +167,80 @@ class NisarDataset(BaseDataset):
         self.datatree["measurement"] = self.datatree["measurement"].assign(self._dataset)
         self.datatree.attrs.update(self.sar_meta.to_dict("all"))
 
-        self._add_high_resolution_variables(ds_cal, ds_noise, geoloc, skip_variables)
+        native_skip = skip_variables | ({"land_mask"} if requested_resolution is not None else set())
+        self._add_high_resolution_variables(ds_cal, ds_noise, geoloc, native_skip)
         self._apply_nisar_calibration()
 
-        self.datatree["measurement"] = self.datatree["measurement"].assign(self._dataset)
+        if requested_resolution is not None:
+            self._multilook(requested_resolution, include_land="land_mask" not in skip_variables)
+
+        self.datatree["measurement"] = xr.DataTree(self._dataset)
         self.datatree["measurement"].attrs = self.datatree.attrs
 
         self.sliced = False
-        self.resampled = False
+        self.resampled = requested_resolution is not None
         self._bbox_coords_ori = self._bbox_coords
 
     # ---------------------------------------------------------------- helpers
+    def _multilook(self, resolution, include_land):
+        posting = float(resolution[:-1])
+        image = self.sar_meta.image
+        factors = {
+            "line": max(1, round(posting / float(image.azimuthPixelSpacing))),
+            "sample": max(1, round(posting / float(image.groundRangePixelSpacing))),
+        }
+        if any(self._dataset.sizes[d] // step < 2 for d, step in factors.items()):
+            raise ValueError("NISAR posting leaves fewer than two pixels along an image dimension")
+        native = self._dataset
+        valid = native.get("valid_mask")
+        if valid is None:
+            valid = self.sar_meta.reader.load_valid_mask()
+        signal = {"sigma0", "sigma0_raw", "gamma0", "gamma0_raw", "nesz", "negz", "noise_lut"}
+        output = {}
+        for name, value in native.data_vars.items():
+            axes = {d: step for d, step in factors.items() if d in value.dims}
+            if not axes:
+                output[name] = value
+                continue
+            if name == "valid_mask":
+                output[name] = value.coarsen(axes, boundary="trim").mean() >= .5
+                continue
+            if name == "digital_number":
+                value = (np.abs(value) ** 2).where(valid)
+            elif name in signal:
+                value = value.where(valid)
+            if name in {"longitude", "ground_heading"}:
+                angle = np.deg2rad(value)
+                averaged = np.rad2deg(np.arctan2(
+                    np.sin(angle).coarsen(axes, boundary="trim").mean(),
+                    np.cos(angle).coarsen(axes, boundary="trim").mean()))
+            else:
+                averaged = value.coarsen(axes, boundary="trim").mean()
+            if name == "digital_number":
+                averaged = np.sqrt(averaged)
+            averaged.attrs = dict(native[name].attrs)
+            output[name] = averaged
+        self._dataset = xr.Dataset(output, attrs=dict(native.attrs))
+        self._dataset.digital_number.attrs.update({
+            "comment": "Multilooked RMS amplitude; phase available only at native resolution",
+        })
+        self._dataset["lineSpacing"] = native.lineSpacing * factors["line"]
+        self._dataset["sampleSpacing"] = native.sampleSpacing * factors["sample"]
+        self._dataset.attrs.update({
+            "nisar_requested_posting": resolution,
+            "nisar_multilook_line": factors["line"],
+            "nisar_multilook_sample": factors["sample"],
+            "nisar_multilook_method": "mean calibrated intensity over valid native samples; trim incomplete blocks",
+        })
+        self.resolution = resolution
+        self._da_tmpl = xr.zeros_like(self._dataset.sigma0.isel(pol=0, drop=True), dtype="i1")
+        self.datatree["measurement"] = xr.DataTree(self._dataset)
+        if include_land:
+            self._rasterized_masks = self.load_rasterized_masks()
+            self._dataset = xr.merge([self._dataset, self._rasterized_masks], compat="override")
+        self.recompute_attrs()
+        self.datatree.attrs.update(self._dataset.attrs)
+
     def _interp_grid(self, grid, name, dtype="f4", attrs=None, key=None):
         """Lazy full-resolution (line, sample) DataArray interpolated from a 2D grid."""
         spline = _spline(grid)

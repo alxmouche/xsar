@@ -15,6 +15,7 @@ import shapely
 
 warnings.filterwarnings("ignore")
 import xsar  # noqa: E402
+from xsar.utils import config as xsar_config  # noqa: E402
 
 RSLC = os.environ.get(
     "NISAR_TEST_RSLC",
@@ -22,6 +23,12 @@ RSLC = os.environ.get(
     "NISAR_L1_PR_RSLC_032_127_D_077_0005_NADV_A_20261009T003044_20261009T003113_P05023_N_F_J_001.h5",
 )
 pytestmark = pytest.mark.skipif(not os.path.exists(RSLC), reason="NISAR test product not available")
+
+# Land polygons for the land mask: 'land_mask' of ~/.xsar/config.yml, else NISAR_TEST_LAND_SHP
+# (e.g. Natural Earth ne_10m_land.shp); without either, the land-mask check is skipped.
+LAND_SHP = xsar_config.get("land_mask") or os.environ.get("NISAR_TEST_LAND_SHP")
+if LAND_SHP and not xsar_config.get("land_mask"):
+    xsar.NisarMeta.set_mask_feature("land", LAND_SHP)
 
 BLOCK = dict(line=slice(20000, 20256), sample=slice(3000, 3256))
 
@@ -117,13 +124,16 @@ def test_times(xsar_obj):
     assert 7400 < v < 7700
 
 
-def test_land_mask_and_valid(xsar_obj):
-    ds = xsar_obj.dataset
-    lm = ds.land_mask.isel(line=slice(0, None, 64), sample=slice(0, None, 64)).values
+def test_valid_mask(xsar_obj):
+    vm = xsar_obj.dataset.valid_mask.isel(line=slice(0, None, 64), sample=slice(0, None, 64)).values
+    assert vm.mean() > 0.9
+
+
+@pytest.mark.skipif(not LAND_SHP, reason="no land polygons configured (land_mask / NISAR_TEST_LAND_SHP)")
+def test_land_mask(xsar_obj):
+    lm = xsar_obj.dataset.land_mask.isel(line=slice(0, None, 64), sample=slice(0, None, 64)).values
     # frame au large du Yucatán : majoritairement océan, un peu de terre possible
     assert lm.mean() < 0.5
-    vm = ds.valid_mask.isel(line=slice(0, None, 64), sample=slice(0, None, 64)).values
-    assert vm.mean() > 0.9
 
 
 def test_slicing(xsar_obj):

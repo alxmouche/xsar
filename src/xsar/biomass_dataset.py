@@ -333,15 +333,22 @@ class BiomassDataset(BaseDataset):
         """
         Apply BIOMASS-specific calibration using radiometry and denoising LUTs.
 
-        BIOMASS calibration formula (from calibration_biomass.md):
-            σ⁰ = (Amplitude_MDS)² × (σ⁰_LUT)²
-            σ⁰_noise = (Noise_LUT)² × (σ⁰_LUT)²
+        BIOMASS calibration formula:
+            σ⁰ = (Amplitude_MDS)² × σ⁰_LUT
+            σ⁰_noise = (Noise_LUT)² × σ⁰_LUT
             σ⁰_denoised = max(σ⁰ - σ⁰_noise, 0)
+
+        Amplitude_MDS² = β⁰ (PFD). Noise_LUT is an amplitude (PFD 1.7.0), hence
+        squared. σ⁰_LUT (= sin θ) is applied as stored, NOT squared: ESA
+        clarified (2026-12) that the PFD sentence "σ0_LUT is this LUT
+        (amplitudes) squared" is a typo. Same for γ⁰ with γ⁰_LUT (= tan θ).
         """
         cal_ds = self.sar_meta.get_calibration_luts
         noise_ds = self.sar_meta.get_noise_luts
         # Denoising LUT is amplitude-valued: corrected specification, confirmed by user.
         self._dataset.attrs["biomass_noise_calibration"] = "amplitude_lut_squared_v1"
+        # σ⁰/γ⁰ LUTs are applied as stored (not squared): ESA clarification 2026-12.
+        self._dataset.attrs["biomass_sigma0_calibration"] = "lut_not_squared_v2"
 
         n_lines = self._dataset.sizes["line"]
         n_samples = self._dataset.sizes["sample"]
@@ -362,7 +369,7 @@ class BiomassDataset(BaseDataset):
         sigma0_lut_da = None
         gamma0_lut_da = None
 
-        # Apply sigma0 calibration: σ⁰ = DN² × LUT²
+        # Apply sigma0 calibration: σ⁰ = DN² × LUT (LUT not squared)
         if sigma0_lut_var is not None:
             lut_data = cal_ds[sigma0_lut_var].values
             lut_resampled = _resample_lut(lut_data, target_shape)
@@ -374,10 +381,9 @@ class BiomassDataset(BaseDataset):
                     "sample": self._dataset.sample,
                 },
             )
-            # CORRECT: σ⁰ = DN² × LUT²
-            sigma0_raw = np.abs(self._dataset.digital_number) ** 2 * (sigma0_lut_da ** 2)
+            sigma0_raw = np.abs(self._dataset.digital_number) ** 2 * sigma0_lut_da
             sigma0_raw.name = "sigma0_raw"
-            sigma0_raw.attrs = {"units": "linear", "history": "BIOMASS σ⁰ = DN² × LUT²"}
+            sigma0_raw.attrs = {"units": "linear", "history": "BIOMASS σ⁰ = DN² × LUT"}
             self._dataset["sigma0_raw"] = sigma0_raw
             self._dataset["sigma0_lut"] = sigma0_lut_da
             self._dataset["sigma0_lut"].attrs = {
@@ -385,7 +391,7 @@ class BiomassDataset(BaseDataset):
                 "history": "BIOMASS sigma0 calibration LUT (resampled)",
             }
 
-        # Apply gamma0 calibration: γ⁰ = DN² × LUT²
+        # Apply gamma0 calibration: γ⁰ = DN² × LUT (LUT not squared)
         if gamma0_lut_var is not None:
             lut_data = cal_ds[gamma0_lut_var].values
             lut_resampled = _resample_lut(lut_data, target_shape)
@@ -397,10 +403,9 @@ class BiomassDataset(BaseDataset):
                     "sample": self._dataset.sample,
                 },
             )
-            # CORRECT: γ⁰ = DN² × LUT²
-            gamma0_raw = np.abs(self._dataset.digital_number) ** 2 * (gamma0_lut_da ** 2)
+            gamma0_raw = np.abs(self._dataset.digital_number) ** 2 * gamma0_lut_da
             gamma0_raw.name = "gamma0_raw"
-            gamma0_raw.attrs = {"units": "linear", "history": "BIOMASS γ⁰ = DN² × LUT²"}
+            gamma0_raw.attrs = {"units": "linear", "history": "BIOMASS γ⁰ = DN² × LUT"}
             self._dataset["gamma0_raw"] = gamma0_raw
             self._dataset["gamma0_lut"] = gamma0_lut_da
             self._dataset["gamma0_lut"].attrs = {
@@ -443,8 +448,8 @@ class BiomassDataset(BaseDataset):
             for i, pol in enumerate(pols):
                 sigma0_pol = self._dataset["sigma0_raw"].isel(pol=i)
                 if pol in noise_luts:
-                    # Convert noise to σ⁰: σ⁰_noise = noise_lut² × LUT²
-                    noise_sigma0 = (noise_luts[pol] ** 2) * (sigma0_lut_da ** 2)
+                    # Convert noise to σ⁰: σ⁰_noise = noise_lut² × LUT
+                    noise_sigma0 = (noise_luts[pol] ** 2) * sigma0_lut_da
                     # Store NESZ (Noise Equivalent Sigma Zero)
                     nesz_list.append(noise_sigma0)
                     # Denoise and clip to 0
@@ -468,7 +473,7 @@ class BiomassDataset(BaseDataset):
             nesz.attrs = {
                 "units": "linear",
                 "comment": "Noise Equivalent Sigma Zero",
-                "history": "BIOMASS NESZ = noise_lut² × LUT²",
+                "history": "BIOMASS NESZ = noise_lut² × LUT",
             }
             self._dataset["nesz"] = nesz
 
@@ -479,8 +484,8 @@ class BiomassDataset(BaseDataset):
             for i, pol in enumerate(pols):
                 gamma0_pol = self._dataset["gamma0_raw"].isel(pol=i)
                 if pol in noise_luts:
-                    # Convert noise to γ⁰: γ⁰_noise = noise_lut² × LUT²
-                    noise_gamma0 = (noise_luts[pol] ** 2) * (gamma0_lut_da ** 2)
+                    # Convert noise to γ⁰: γ⁰_noise = noise_lut² × LUT
+                    noise_gamma0 = (noise_luts[pol] ** 2) * gamma0_lut_da
                     negz_list.append(noise_gamma0)
                     # Denoise and clip to 0
                     denoised_pol = np.maximum(gamma0_pol - noise_gamma0, 0)
@@ -502,7 +507,7 @@ class BiomassDataset(BaseDataset):
             negz.attrs = {
                 "units": "linear",
                 "comment": "Noise Equivalent Gamma Zero",
-                "history": "BIOMASS NEGZ = noise_lut² × LUT²",
+                "history": "BIOMASS NEGZ = noise_lut² × LUT",
             }
             self._dataset["negz"] = negz
 

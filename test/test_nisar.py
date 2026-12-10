@@ -45,7 +45,9 @@ def test_dataset_calibration(product):
         "gamma0_raw": 25 / 9, "gamma0": 24.5 / 9, "negz": .5 / 9,
     }.items():
         np.testing.assert_allclose(result[name], value, rtol=1e-6)
-    assert ds.valid_mask.isel(line=-1).compute().sum() == 0
+    # the last line is annotated [0, 0]: xarray-nisar >= 0.1.1 reads it as unfilled bounds and
+    # gives it the frame's bounds (spec 1.4.0/1.5.0 frames hold focused data on such lines)
+    assert ds.valid_mask.isel(line=-1).compute().sum() == 10
     assert set(["measurement", "calibration", "noise"]) <= set(obj.datatree.children)
     sliced = ds.isel(line=slice(1, 5), sample=slice(2, 7))
     obj.dataset = sliced

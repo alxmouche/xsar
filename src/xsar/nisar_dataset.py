@@ -343,7 +343,7 @@ class NisarDataset(BaseDataset):
         if "valid_mask" not in skip_variables:
             chunks = dict(zip(("line", "sample"), self._da_tmpl.data.chunksize))
             vm = self.sar_meta.reader.load_valid_mask(chunks=chunks)
-            vm.attrs = {"comment": "validSamplesSubSwath and inputDataExceptionMask == 0"}
+            vm.attrs = {"comment": "validSamplesSubSwath (unannotated lines: frame bounds), no input-data anomaly, and the validity bit of each polarization when present (spec >= 1.6.0)"}
             ds_merge_list.append(vm.to_dataset())
 
         if "ground_heading" not in skip_variables:

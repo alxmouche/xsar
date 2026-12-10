@@ -466,7 +466,12 @@ class RcmDataset(BaseDataset):
                     self._apply_calibration_lut(var_name)
                 )
                 # merge noise equivalent for var_name (named 'ne%sz' % var_name[0)
-                self._dataset = self._dataset.merge(self._get_noise(var_name))
+                noise = self._get_noise(var_name)
+                if "pol" in noise.dims:
+                    # RCM noise LUTs can list pols in another order (e.g. VH, VV for a VV_VH
+                    # product); xarray >= 2025.11 merges with join='exact' and refuses that.
+                    noise = noise.sel(pol=self._dataset.pol.values)
+                self._dataset = self._dataset.merge(noise)
             else:
                 logger.debug(
                     "Skipping variable '%s' ('%s' lut is missing)"

@@ -34,6 +34,17 @@ def test_meta_roundtrip_preserves_frequency(product):
     np.testing.assert_allclose(actual_sample, sample, atol=1e-3)
 
 
+def test_ll2coords_far_outside_grid_is_finite(product):
+    # Degree-1 geolocation splines are flat outside the grid (zero Jacobian): Newton must not
+    # return NaN there, or land rings that cross the frame edge stop being closed.
+    meta = xsar.NisarMeta(f"NISAR_DS:{product}:B")
+    lon, lat = meta.coords2ll(np.array([1.0]), np.array([2.0]))
+    far_lon, far_lat = np.r_[lon, lon + 30.0, lon], np.r_[lat, lat - 30.0, lat]
+    line, sample = meta.ll2coords(far_lon, far_lat)
+    assert np.isfinite(line).all() and np.isfinite(sample).all()
+    assert line[0] == line[-1] and sample[0] == sample[-1]
+
+
 def test_dataset_calibration(product):
     obj = xsar.NisarDataset(product, chunks={"line": 3, "sample": 4},
                             skip_variables=["land_mask"])

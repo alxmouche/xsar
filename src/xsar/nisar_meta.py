@@ -195,7 +195,8 @@ class NisarMeta(BaseMeta):
         if self.cross_antimeridian:
             lon = lon % 360
 
-        line, sample = ~self.approx_transform * (lon, lat)
+        line0, sample0 = ~self.approx_transform * (lon, lat)
+        line, sample = np.array(line0, dtype=float), np.array(sample0, dtype=float)
         f = self._dict_coords2ll
         for _ in range(10):
             dlon = lon - f["longitude"].ev(line, sample)
@@ -208,12 +209,20 @@ class NisarMeta(BaseMeta):
             b, d = ((f[k].ev(line, sample + h) - f[k].ev(line, sample - h)) / (2 * h)
                     for k in ("longitude", "latitude"))
             det = a * d - b * c
-            dl = (d * dlon - b * dlat) / det
-            ds = (a * dlat - c * dlon) / det
+            # outside the geolocation grid the degree-1 splines are flat: det = 0. Keep the
+            # current estimate there instead of producing NaN (a NaN vertex breaks the
+            # LinearRing closure of land polygons in _ll2coords_shapely).
+            with np.errstate(divide="ignore", invalid="ignore"):
+                dl = (d * dlon - b * dlat) / det
+                ds = (a * dlat - c * dlon) / det
+            stuck = ~(np.isfinite(dl) & np.isfinite(ds))
+            dl[stuck], ds[stuck] = 0.0, 0.0
             line, sample = line + dl, sample + ds
             if np.nanmax(np.abs(np.concatenate([dl, ds]))) < 1e-3:
                 break
 
+        bad = ~(np.isfinite(line) & np.isfinite(sample))
+        line[bad], sample[bad] = np.asarray(line0, float)[bad], np.asarray(sample0, float)[bad]
         if scalar:
             return float(line[0]), float(sample[0])
         return line, sample
